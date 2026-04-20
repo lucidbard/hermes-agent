@@ -621,6 +621,48 @@ def write_file_tool(path: str, content: str, task_id: str = "default") -> str:
         return tool_error(str(e))
 
 
+def _strip_diff_markers(text: str, side: str) -> str:
+    """Strip unified diff markers from patch strings when the model passes diff format.
+
+    Models sometimes write new_string/old_string as unified diff content (lines
+    prefixed with + or -) instead of literal replacement text.  This function
+    detects that and extracts only the appropriate side so the patch writes clean
+    file content.
+
+    Two patterns handled:
+    - Loose: context lines have no prefix; only added/removed lines have +/-
+    - Strict unified diff: context lines prefixed with ' ', add with '+', del with '-'
+
+    side='new': keep '+' lines (strip marker), keep context, drop '-' lines
+    side='old': keep '-' lines (strip marker), keep context, drop '+' lines
+    """
+    if not text:
+        return text
+    lines = text.splitlines(keepends=True)
+    # Detect by counting lines that are unambiguously diff markers:
+    # +/- followed by a space or tab (code indentation), or +/- at end of line.
+    # We do NOT count plain leading-space lines to avoid misidentifying indented code.
+    def _is_diff_marker(l: str) -> bool:
+        return len(l) >= 1 and l[0] in ('+', '-') and (len(l) == 1 or l[1] in (' ', '\t', '\n'))
+
+    marked = [l for l in lines if _is_diff_marker(l)]
+    if len(marked) < 2 or len(marked) < len([l for l in lines if l.strip()]) * 0.3:
+        return text  # doesn't look like diff format
+
+    keep = '+' if side == 'new' else '-'
+    drop = '-' if side == 'new' else '+'
+    result = []
+    for line in lines:
+        if _is_diff_marker(line):
+            if line[0] == keep:
+                result.append(line[1:])  # strip the +/- marker
+            elif line[0] == drop:
+                pass  # discard opposite side
+        else:
+            result.append(line)  # context / plain code, keep as-is
+    return ''.join(result)
+
+
 def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
                new_string: str = None, replace_all: bool = False, patch: str = None,
                task_id: str = "default") -> str:
@@ -652,6 +694,8 @@ def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
                 return tool_error("path required")
             if old_string is None or new_string is None:
                 return tool_error("old_string and new_string required")
+            old_string = _strip_diff_markers(old_string, "old")
+            new_string = _strip_diff_markers(new_string, "new")
             result = file_ops.patch_replace(path, old_string, new_string, replace_all)
         elif mode == "patch":
             if not patch:
